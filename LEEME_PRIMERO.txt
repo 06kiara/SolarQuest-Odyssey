@@ -1,0 +1,9 @@
+SOLARQUEST 9.1 – AUDIO REPARADO
+
+1. Extrae todo el ZIP.
+2. Haz doble clic en index.html.
+3. Pulsa el botón SONIDO (arriba a la derecha) y después PROBAR SONIDO.
+4. Deben sonar tres notas. Al iniciar la expedición se oirán motores, disparos, explosiones, alarmas y música.
+5. Si las notas no se oyen, revisa volumen de Windows/Chrome. En SONIDO aparece el estado del motor de audio.
+
+La versión funciona sin servidor, sin conexión y conserva los sistemas originales.
