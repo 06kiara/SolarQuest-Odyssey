@@ -2,7 +2,7 @@
    Código de juego procedente de los módulos originales, integrado en un script clásico. */
 (function(){'use strict';const THREE=window.THREE;
 if(!THREE){throw new Error('No se cargó el motor gráfico local Solar3D.');}
-
+/* Los modelos GLB se conservan como recursos del proyecto. El renderizador actual usa el motor Solar3D local. */
 /* === core/SceneManager.js === */
 
 
@@ -70,14 +70,22 @@ class CelestialBody {
     if(this.isRocky){
       // Relieve determinista, sin recursos extra: montañas y pequeñas mesetas.
       planetGeometry=new THREE.SphereGeometry(1,96,64);
-      const verts=planetGeometry.vertices;
+      const verts=planetGeometry.attributes.position.array;
       for(let i=0;i<verts.length;i+=3){
         const normal=new THREE.Vector3(verts[i],verts[i+1],verts[i+2]).normalize();
         const h=this.getTerrainHeight(normal);
         const r=1+h/this.radius;
         verts[i]*=r;verts[i+1]*=r;verts[i+2]*=r;
       }
-    }
+      // Solar3D no implementa computeVertexNormals() de Three.js.
+      // Recalculamos normales aproximadas directamente sobre la geometría.
+      const positions=planetGeometry.attributes.position.array;
+      const normals=planetGeometry.normals;
+      for(let i=0;i<positions.length;i+=3){
+        const normal=new THREE.Vector3(positions[i],positions[i+1],positions[i+2]).normalize();
+        normals[i]=normal.x;normals[i+1]=normal.y;normals[i+2]=normal.z;
+      }
+      }
     this.mesh=new THREE.Mesh(planetGeometry,
       new THREE.MeshStandardMaterial({color: textureUrl ? 0xffffff : color, roughness:.89, metalness:.01}));
     this.mesh.scale.setScalar(radius);
@@ -186,11 +194,20 @@ class LunarBody {
         radius:.095+(i%6)*.029,depth:.28+(i%5)*.13});
     }
     const geometry=new THREE.SphereGeometry(1,96,64);
-    for(let i=0;i<geometry.vertices.length;i+=3){
-      const normal=new THREE.Vector3(geometry.vertices[i],geometry.vertices[i+1],geometry.vertices[i+2]).normalize();
+    const verts=geometry.attributes.position.array;
+    for(let i=0;i<verts.length;i+=3){
+      const normal=new THREE.Vector3(verts[i],verts[i+1],verts[i+2]).normalize();
       const r=1+this.getTerrainHeight(normal)/this.radius;
-      geometry.vertices[i]*=r;geometry.vertices[i+1]*=r;geometry.vertices[i+2]*=r;
+      verts[i]*=r;verts[i+1]*=r;verts[i+2]*=r;
     }
+    // Solar3D no implementa computeVertexNormals(); actualizamos las normales
+    // para que el relieve lunar sea compatible con el motor integrado.
+    const moonNormals=geometry.normals;
+    for(let i=0;i<verts.length;i+=3){
+      const normal=new THREE.Vector3(verts[i],verts[i+1],verts[i+2]).normalize();
+      moonNormals[i]=normal.x;moonNormals[i+1]=normal.y;moonNormals[i+2]=normal.z;
+    }
+    
     // Reutilizar textura mineral del proyecto: funciona sin Internet ni activos nuevos.
     const texture=textureLoader.load('./assets/textures/mercury.jpg');
     texture.colorSpace=THREE.SRGBColorSpace;
@@ -283,82 +300,213 @@ class SolarSystem {
 /* === entities/Spaceship.js === */
 
 
-/** Nave SQ-01, geometría original construida en Three.js; no requiere archivos GLB. */
+/** Nave SQ-01 Odyssey mejorada, compatible con el motor local Solar3D. */
 class Spaceship {
-  constructor(scene){
-    this.group=new THREE.Group();this.group.name='SQ-01 Odyssey';
-    this.model=new THREE.Group();this.group.add(this.model);
-    // Factor físico de escala. La nave pasa a medir aprox. 2,5 unidades.
-    this.model.scale.setScalar(.12);
-    this.velocity=new THREE.Vector3();this.travelled=0;this.thrust=.1;
-    this.integrity=100; // blindaje y sistemas de la nave (0-100 %)
+  constructor(scene) {
+    this.group = new THREE.Group();
+    this.group.name = 'SQ-01 Odyssey';
+    this.model = new THREE.Group();
+    this.group.add(this.model);
 
-    this.engineLights=[];
-    const hull=new THREE.MeshStandardMaterial({color:0x889cb1,metalness:.75,roughness:.29});
-    const shadow=new THREE.MeshStandardMaterial({color:0x1c3248,metalness:.6,roughness:.38});
-    const panels=new THREE.MeshStandardMaterial({color:0x2c5e87,metalness:.6,roughness:.32});
-    const glass=new THREE.MeshStandardMaterial({color:0x2cdbf2,emissive:0x095c91,emissiveIntensity:.65,metalness:.72,roughness:.16});
-    const glow=new THREE.MeshBasicMaterial({color:0x53eaff});
-    const jet=new THREE.MeshBasicMaterial({color:0x3bc5ff,transparent:true,opacity:.45,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide});
-    const add=(geo,mat,x=0,y=0,z=0,rx=0,ry=0,rz=0)=>{
-      const obj=new THREE.Mesh(geo,mat);obj.position.set(x,y,z);obj.rotation.set(rx,ry,rz);
-      this.model.add(obj);return obj;
+    // Mantiene la escala de ~2.5 unidades en el sistema solar.
+    this.model.scale.setScalar(0.12);
+    this.velocity = new THREE.Vector3();
+    this.travelled = 0;
+    this.thrust = 0.1;
+    this.integrity = 100;
+
+    this.engineLights = [];
+    this.hullParts = [];
+
+    const hull = new THREE.MeshStandardMaterial({
+      color: 0x2a3b4e,
+      metalness: 0.78,
+      roughness: 0.28
+    });
+    const armor = new THREE.MeshStandardMaterial({
+      color: 0x6f859b,
+      metalness: 0.72,
+      roughness: 0.32
+    });
+    const darkFrame = new THREE.MeshStandardMaterial({
+      color: 0x152232,
+      metalness: 0.65,
+      roughness: 0.42
+    });
+    const accent = new THREE.MeshStandardMaterial({
+      color: 0x1b6d96,
+      metalness: 0.6,
+      roughness: 0.3
+    });
+    const glass = new THREE.MeshStandardMaterial({
+      color: 0x39e8ff,
+      emissive: 0x0b72a8,
+      emissiveIntensity: 0.8,
+      metalness: 0.75,
+      roughness: 0.14
+    });
+    const cyanGlow = new THREE.MeshBasicMaterial({ color: 0x5cf2ff });
+    const thrusterCore = new THREE.MeshBasicMaterial({ color: 0x8ef8ff });
+    const jet = new THREE.MeshBasicMaterial({
+      color: 0x38c8ff,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide
+    });
+
+    const add = (geo, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, isHull = false) => {
+      const obj = new THREE.Mesh(geo, mat);
+      obj.position.set(x, y, z);
+      obj.rotation.set(rx, ry, rz);
+      this.model.add(obj);
+      if (isHull) this.hullParts.push(obj);
+      return obj;
     };
-    // Fuselaje longitudinal, nariz y cabina.
-    add(new THREE.CylinderGeometry(1.2,1.55,10,12),hull,0,0,0,Math.PI/2);
-    add(new THREE.ConeGeometry(1.17,5.3,12),hull,0,0,-7.5,-Math.PI/2);
-    add(new THREE.SphereGeometry(1.18,16,12),glass,0,.76,-2.9,0,0,0).scale.set(.95,.55,1.75);
-    add(new THREE.BoxGeometry(2.8,.45,6.5),shadow,0,-.7,1.7);
-    // Alas en flecha con puntas y aletas.
-    for(const side of [-1,1]){
-      const wing=add(new THREE.BoxGeometry(6.8,.18,4.7),panels,side*4.05,-.2,2.1,0,-side*.26,side*.03);
-      wing.scale.set(1,1,.91);
-      add(new THREE.BoxGeometry(.32,2.1,3.15),shadow,side*7.3,.7,2.75,0,0,side*.13);
-      add(new THREE.BoxGeometry(3.4,.08,.35),glass,side*4.2,-.03,.8,0,-side*.25);
-      add(new THREE.BoxGeometry(.68,.8,2.9),hull,side*1.6,-.75,4.15);
-      add(new THREE.CylinderGeometry(.62,.62,.48,12),shadow,side*1.6,-.73,5.65,Math.PI/2);
-      const reactor=add(new THREE.CylinderGeometry(.39,.48,.1,12),glow,side*1.6,-.73,5.93,Math.PI/2);
-      this.engineLights.push(reactor);
-      const flame=add(new THREE.ConeGeometry(.43,3.9,9,1,true),jet,side*1.6,-.73,8.0,Math.PI/2);
+
+    // 1. Fuselaje central, morro y cabina (el primer hijo sigue siendo el casco principal).
+    add(new THREE.CylinderGeometry(1.15, 1.65, 9.6, 12), hull, 0, 0.05, 0.4, Math.PI / 2, 0, 0, true);
+    add(new THREE.BoxGeometry(2.35, 1.35, 6.2), armor, 0, 0.2, 0.2, 0, 0, 0, true);
+    add(new THREE.ConeGeometry(1.08, 5.6, 12), hull, 0, -0.05, -7.4, -Math.PI / 2, 0, 0, true);
+    add(new THREE.BoxGeometry(1.45, 0.42, 3.6), darkFrame, 0, -0.55, -6.2);
+
+    // Cabina acristalada con arco central.
+    add(new THREE.SphereGeometry(1.12, 16, 12), glass, 0, 0.92, -2.55).scale.set(0.92, 0.54, 1.85);
+    add(new THREE.BoxGeometry(0.16, 0.52, 2.7), darkFrame, 0, 1.16, -2.55, 0.16, 0, 0);
+
+    // Quilla inferior y tomas de aire laterales.
+    add(new THREE.BoxGeometry(2.9, 0.52, 7.4), darkFrame, 0, -0.82, 1.3);
+    add(new THREE.BoxGeometry(0.75, 0.72, 3.8), accent, 0, -0.42, -3.5);
+
+    // Líneas luminosas cian a lo largo del fuselaje.
+    for (const side of [-1, 1]) {
+      add(new THREE.BoxGeometry(0.12, 0.12, 6.8), cyanGlow, side * 1.24, 0.35, -0.6);
+      add(new THREE.BoxGeometry(0.95, 0.1, 0.22), cyanGlow, side * 0.55, -0.35, -9.3);
+    }
+
+    // 2. Alas principales en flecha, alerones, góndolas de motor y cañones.
+    for (const side of [-1, 1]) {
+      const mainWing = add(
+        new THREE.BoxGeometry(7.2, 0.22, 4.9),
+        accent,
+        side * 4.25,
+        -0.12,
+        2.15,
+        0,
+        -side * 0.28,
+        side * 0.03,
+        true
+      );
+      mainWing.scale.set(1, 1, 0.92);
+
+      // Borde de ataque reforzado y franja cian en el ala.
+      add(new THREE.BoxGeometry(6.8, 0.14, 0.65), armor, side * 4.15, -0.06, 0.15, 0, -side * 0.28, 0);
+      add(new THREE.BoxGeometry(4.2, 0.08, 0.24), cyanGlow, side * 4.35, 0.01, 1.05, 0, -side * 0.28, 0);
+
+      // Estabilizador vertical / winglet en la punta del ala.
+      add(new THREE.BoxGeometry(0.32, 2.35, 3.3), darkFrame, side * 7.65, 0.85, 2.95, 0.12, 0, side * 0.14);
+      add(new THREE.BoxGeometry(0.42, 0.16, 0.55), cyanGlow, side * 7.75, 1.98, 2.75);
+
+      // Góndola trasera de propulsión doble.
+      add(new THREE.CylinderGeometry(1.15, 1.32, 5.4, 14), armor, side * 2.15, 0.58, 3.85, Math.PI / 2, 0, 0, true);
+      add(new THREE.CylinderGeometry(1.26, 1.26, 0.45, 14), darkFrame, side * 2.15, 0.58, 1.85, Math.PI / 2);
+      add(new THREE.CylinderGeometry(1.24, 1.24, 0.5, 14), darkFrame, side * 2.15, 0.58, 6.25, Math.PI / 2);
+
+      // Tobera y llama principal.
+      const core = add(new THREE.CylinderGeometry(0.68, 0.85, 0.22, 14), thrusterCore, side * 2.15, 0.58, 6.55, Math.PI / 2);
+      this.engineLights.push(core);
+      const flame = add(new THREE.ConeGeometry(0.82, 5.2, 12, 1, true), jet, side * 2.15, 0.58, 9.15, Math.PI / 2);
       this.engineLights.push(flame);
-      add(new THREE.BoxGeometry(.45,.12,.38),glow,side*7.36,1.72,2.6);
+
+      // Propulsor auxiliar inferior en cada góndola.
+      const subCore = add(new THREE.CylinderGeometry(0.36, 0.44, 0.16, 10), cyanGlow, side * 2.15, -0.35, 6.38, Math.PI / 2);
+      this.engineLights.push(subCore);
+      const subFlame = add(new THREE.ConeGeometry(0.4, 3.1, 9, 1, true), jet, side * 2.15, -0.35, 7.95, Math.PI / 2);
+      this.engineLights.push(subFlame);
+
+      // Cañones gemelos montados en el ala.
+      add(new THREE.BoxGeometry(1.35, 0.55, 2.8), darkFrame, side * 4.85, -0.35, -0.65, 0, -side * 0.22, 0);
+      for (const twin of [-0.32, 0.32]) {
+        add(
+          new THREE.CylinderGeometry(0.16, 0.22, 3.8, 8),
+          armor,
+          side * 4.85 + twin,
+          -0.35,
+          -3.4,
+          Math.PI / 2,
+          0,
+          0
+        );
+        add(
+          new THREE.CylinderGeometry(0.21, 0.21, 0.28, 8),
+          cyanGlow,
+          side * 4.85 + twin,
+          -0.35,
+          -5.35,
+          Math.PI / 2,
+          0,
+          0
+        );
+      }
     }
-    add(new THREE.BoxGeometry(.25,1.9,3.5),panels,0,1.6,4.7);
-    add(new THREE.BoxGeometry(.5,.1,7),glass,0,.2,-2.6);
-    // Tres patas retráctiles visuales para identificar el contacto con terreno.
-    const gearMat=new THREE.MeshStandardMaterial({color:0x6a7b88,metalness:.65,roughness:.38});
-    for(const [gx,gz] of [[-2.3,3.4],[2.3,3.4],[0,-3.6]]){
-      add(new THREE.CylinderGeometry(.13,.16,1.6,8),gearMat,gx,-1.58,gz,0,0,.05);
-      add(new THREE.BoxGeometry(1.05,.18,.55),shadow,gx,-2.46,gz);
+
+    // Estabilizador central trasero.
+    add(new THREE.BoxGeometry(0.28, 2.1, 3.8), accent, 0, 1.65, 4.65, -0.15, 0, 0, true);
+    add(new THREE.BoxGeometry(0.34, 0.14, 0.45), cyanGlow, 0, 2.65, 5.95);
+
+    // 3. Tren de aterrizaje retráctil (3 apoyos).
+    const gearMat = new THREE.MeshStandardMaterial({ color: 0x6a7b88, metalness: 0.65, roughness: 0.38 });
+    for (const [gx, gz] of [[-2.4, 3.5], [2.4, 3.5], [0, -3.7]]) {
+      add(new THREE.CylinderGeometry(0.14, 0.17, 1.6, 8), gearMat, gx, -1.58, gz, 0, 0, 0.05);
+      add(new THREE.BoxGeometry(1.1, 0.2, 0.6), darkFrame, gx, -2.46, gz);
     }
+
     this.createWarpStreaks();
-    this.group.position.set(0,0,0);
+    this.group.position.set(0, 0, 0);
     scene.add(this.group);
   }
-  createWarpStreaks(){
-    const count=170,arr=new Float32Array(count*6);
-    for(let i=0;i<count;i++){
-      const x=(Math.random()-.5)*210,y=(Math.random()-.5)*135,z=(Math.random()-.5)*420;
-      arr.set([x,y,z,x,y,z+35+Math.random()*110],i*6);
+
+  createWarpStreaks() {
+    const count = 170;
+    const arr = new Float32Array(count * 6);
+    for (let i = 0; i < count; i++) {
+      const x = (Math.random() - 0.5) * 210;
+      const y = (Math.random() - 0.5) * 135;
+      const z = (Math.random() - 0.5) * 420;
+      arr.set([x, y, z, x, y, z + 35 + Math.random() * 110], i * 6);
     }
-    const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(arr,3));
-    this.warpMaterial=new THREE.LineBasicMaterial({color:0x71c9f9,transparent:true,opacity:0,depthWrite:false,blending:THREE.AdditiveBlending});
-    this.warpStreaks=new THREE.LineSegments(geo,this.warpMaterial);
-    this.warpStreaks.visible=false;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+    this.warpMaterial = new THREE.LineBasicMaterial({
+      color: 0x71c9f9,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    this.warpStreaks = new THREE.LineSegments(geo, this.warpMaterial);
+    this.warpStreaks.visible = false;
     this.group.add(this.warpStreaks);
   }
-  setPosition(position){this.group.position.copy(position);this.velocity.set(0,0,0);}
-  updateVisuals(time,velocityFraction,isWarp=false){
-    this.warpStreaks.visible=isWarp;
-    this.warpMaterial.opacity=isWarp?Math.min(.58,.15+velocityFraction*.43):0;
-    this.warpStreaks.position.z=isWarp?((time*470)%340)-170:0;
-    const f=Math.max(.1,Math.min(1,velocityFraction));
-    for(const engine of this.engineLights){
-      if(engine.geometry.type==='ConeGeometry'){
-        engine.scale.set(1,Math.max(.35,f*(.92+.14*Math.sin(time*35))),1);
-        engine.material.opacity=.24+f*.48;
-      }else{
-        engine.scale.setScalar(.9+Math.sin(time*17)*.06+f*.4);
+
+  setPosition(position) {
+    this.group.position.copy(position);
+    this.velocity.set(0, 0, 0);
+  }
+
+  updateVisuals(time, velocityFraction, isWarp = false) {
+    this.warpStreaks.visible = isWarp;
+    this.warpMaterial.opacity = isWarp ? Math.min(0.58, 0.15 + velocityFraction * 0.43) : 0;
+    this.warpStreaks.position.z = isWarp ? ((time * 470) % 340) - 170 : 0;
+
+    const f = Math.max(0.1, Math.min(1, velocityFraction));
+    for (const engine of this.engineLights) {
+      if (engine.geometry.type === 'ConeGeometry') {
+        engine.scale.set(1, Math.max(0.35, f * (0.92 + 0.14 * Math.sin(time * 35))), 1);
+        engine.material.opacity = 0.26 + f * 0.5;
+      } else {
+        engine.scale.setScalar(0.9 + Math.sin(time * 17) * 0.06 + f * 0.4);
       }
     }
   }
@@ -506,7 +654,7 @@ class FlightControls {
     if(this.atmosphereScan){this.notify('ESCANEO ATMOSFÉRICO EN PROGRESO');return;}
     if(this.landing){
       if(this.landing.phase==='landed'){
-        this.landing.phase='ascent';this.ship.velocity.set(0,0,0);
+        this.landing.phase='ascent';this.ship.velocity.set(0,0,0);window.SQAudio?.liftoff();
         this.notify(`DESPEGANDO DE ${this.landing.body.name.toUpperCase()}`);
       }else this.notify('MANIOBRA EN CURSO: ESPERA EL CONTACTO O LA SALIDA');
       return;
@@ -541,7 +689,7 @@ class FlightControls {
       if(s.phase==='descent'){
         const rate=s.altitude>65?78:s.altitude>13?17:3.8;
         s.altitude=Math.max(.42,s.altitude-rate*dt);
-        if(s.altitude<=.421){s.phase='landed';s.altitude=.42;this.notify(`ATERRIZAJE EXITOSO EN ${body.name.toUpperCase()} · WASD EXPLORA · L DESPEGA`);}
+        if(s.altitude<=.421){s.phase='landed';s.altitude=.42;this.notify(`ATERRIZAJE EXITOSO EN ${body.name.toUpperCase()} · WASD EXPLORA · L DESPEGA`);window.SQAudio?.landing();}
       }else if(s.phase==='ascent'){
         s.altitude=Math.min(200,s.altitude+(s.altitude<17?13:s.altitude<75?50:110)*dt);
         if(s.altitude>=200){
@@ -1029,7 +1177,7 @@ class ExpansionSystems{
     this.lastDamage=-100;this.stormEnd=0;this.nextStorm=115;this.lastAsteroidHit=-100;
     this.stationVisited=new Set();this.siteBody=null;this.siteNormal=null;this.prevLandingKey='';
     this.savedPosition=null;this.engineMultiplier=1;
-    this.bindControls();this.createStations();this.createAsteroids();this.createSite();this.createOrbitCaches();this.load();
+    this.bindControls();this.createStations();this.createAsteroids();this.createSite();this.createOrbitCaches();this.createEarthShield();this.load();
     this.applyUpgrades();this.updateUI();
     game.flight.upgradeSystem=this;
   }
@@ -1037,6 +1185,28 @@ class ExpansionSystems{
   get flight(){return this.game.flight;}
   get system(){return this.game.system;}
   notice(text){this.game.toast(text);}
+  makeGlowSprite(colorInner='rgba(114,255,224,0.85)',colorMid='rgba(69,223,233,0.28)',scale=42){
+    const canvas=document.createElement('canvas');canvas.width=128;canvas.height=128;
+    const ctx=canvas.getContext('2d');
+    const grad=ctx.createRadialGradient(64,64,6,64,64,64);
+    grad.addColorStop(0,colorInner);grad.addColorStop(0.45,colorMid);grad.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=grad;ctx.fillRect(0,0,128,128);
+    const sprite=new THREE.Sprite(new THREE.SpriteMaterial({
+      map:new THREE.CanvasTexture(canvas),blending:THREE.AdditiveBlending,transparent:true,depthWrite:false
+    }));
+    sprite.scale.set(scale,scale,1);return sprite;
+  }
+  createEarthShield(){
+    const earth=this.system.getBody('Tierra');
+    if(!earth)return;
+    const shieldGeo=new THREE.SphereGeometry(earth.radius*1.07,36,28);
+    this.earthShieldMat=new THREE.MeshBasicMaterial({
+      color:0xf65d61,transparent:true,opacity:0.16,depthWrite:false
+    });
+    this.earthShield=new THREE.Mesh(shieldGeo,this.earthShieldMat);
+    this.earthShield.name='Escudo atmosférico terrestre';
+    earth.mesh.add(this.earthShield);
+  }
   buildStation(name,planet,local){
     const node=new THREE.Group();node.name='Estación espacial '+name;
     const shell=new THREE.MeshStandardMaterial({color:0xa1b9ca,metalness:.65,roughness:.28});
@@ -1078,6 +1248,7 @@ class ExpansionSystems{
     const base=new THREE.Mesh(new THREE.RingGeometry(1.4,2.3,24),new THREE.MeshBasicMaterial({color:0x62eecc,transparent:true,opacity:.72,side:THREE.DoubleSide}));
     base.rotation.x=-Math.PI/2;this.sampleGroup.add(base);
     const shard=new THREE.Mesh(new THREE.ConeGeometry(1.05,3.6,6),new THREE.MeshStandardMaterial({color:0x7af2cf,metalness:.2,roughness:.2}));shard.position.y=2;this.sampleGroup.add(shard);
+    this.sampleGroup.add(this.makeGlowSprite('rgba(122,242,207,0.85)','rgba(73,240,198,0.25)',24));
     this.system.scene.add(this.sampleGroup);
   }
   createOrbitCaches(){
@@ -1092,6 +1263,7 @@ class ExpansionSystems{
       const core=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color:cacheColors[spec.name]}));group.add(core);
       const ring=new THREE.Mesh(new THREE.RingGeometry(10,13,32),ringMat);ring.rotation.x=.38;ring.rotation.y=.48;group.add(ring);
       const beacon=new THREE.PointLight(0x72ffe0,1.4,130);group.add(beacon);
+      group.add(this.makeGlowSprite('rgba(121,231,255,0.85)','rgba(83,216,249,0.25)',54));
       group.visible=false;this.system.scene.add(group);
       this.orbitCaches.push({spec,body,group,ring,anchor:null,offset:body.getNavigationRadius()+8});
     }
@@ -1116,7 +1288,7 @@ class ExpansionSystems{
   }
   collectMaterial(name){
     if(name==='Tierra'||!RESCUE_RESOURCES.some(r=>r.name===name)||this.materials.has(name))return false;
-    this.materials.add(name);
+    this.materials.add(name);window.SQAudio?.collect(this.ship.group.position);
     const spec=RESCUE_RESOURCES.find(r=>r.name===name);
     this.credits+=175;this.game.missions.score+=175;
     this.notice(`CARGA ASEGURADA: ${spec.material.toUpperCase()} · ${this.materials.size}/7 · +175 CR`);
@@ -1205,7 +1377,7 @@ class ExpansionSystems{
     this.fuel=this.fuelMax;this.shield=this.shieldMax;this.ship.integrity=100;
     if(!this.stationVisited.has(station.name)){this.stationVisited.add(station.name);this.credits+=60;this.game.missions.score+=60;}
     this.game.updateBlocked();this.game.camera.justSwitched=true;
-    this.notice('ACOPLADO EN '+station.name+' · SISTEMAS REPARADOS · COMBUSTIBLE AL 100 %');if(station.name==='ORIÓN'&&this.materials.size===7)this.deliverToEarth();this.save();this.togglePanel('hangar');
+    window.SQAudio?.dockSound();this.notice('ACOPLADO EN '+station.name+' · SISTEMAS REPARADOS · COMBUSTIBLE AL 100 %');if(station.name==='ORIÓN'&&this.materials.size===7)this.deliverToEarth();this.save();this.togglePanel('hangar');
   }
   undock(){
     this.dockedAt=null;if(this.panelOpen){this.togglePanel(null);}this.flight.keys.clear();this.game.updateBlocked();
@@ -1223,6 +1395,7 @@ class ExpansionSystems{
     this.lastDamage=this.flight.clock;
     let damage=amount;if(this.shield>0){const absorbed=Math.min(this.shield,damage);this.shield-=absorbed;damage-=absorbed;}
     if(damage>0)this.ship.integrity=Math.max(0,this.ship.integrity-damage);
+    if(amount>=18)window.SQAudio?.impact(this.ship.group.position);
     if(this.ship.integrity<=0){this.notice('NAVE INUTILIZADA · RESCATE Y REPARACIÓN DE EMERGENCIA');this.flight.resetNearEarth();this.onRescue();}
   }
   getUpgradeCost(name){const level=name==='engine'?this.engineLevel:name==='tank'?this.tankLevel:name==='shield'?this.shieldLevel:this.paintLevel;return name==='paint'?70:100+level*90;}
@@ -1242,7 +1415,10 @@ class ExpansionSystems{
     this.fuelMax=100+this.tankLevel*35;this.shieldMax=100+this.shieldLevel*45;
     this.fuel=Math.min(this.fuel,this.fuelMax);this.shield=Math.min(this.shield,this.shieldMax);
     const paints=[0x889cb1,0x39b6de,0xe9b454,0x83edc6];
-    const body=this.ship.model.children[0];if(body?.material?.color)body.material.color.setHex(paints[this.paintLevel]||paints[0]);
+    const colorHex=paints[this.paintLevel]||paints[0];
+    for(const part of (this.ship.hullParts||[this.ship.model.children[0]])){
+      if(part?.material?.color)part.material.color.setHex(colorHex);
+    }
   }
   finishScience(name){
     if(this.science.has(name))return false;
@@ -1309,6 +1485,11 @@ class ExpansionSystems{
        this.ship.group.position.distanceTo(earth.mesh.position)<earth.radius+380){
       this.prompt='TIERRA · ¡LOS SIETE RECURSOS LISTOS! · F PARA ENTREGAR Y SALVARLA';
     }
+    if(this.earthShieldMat){
+      const saved=!!this.game.missions.earthSaved;
+      this.earthShieldMat.color.setHex(saved?0x55d7ca:0xf65d61);
+      this.earthShieldMat.opacity=saved?0.22:0.14;
+    }
     // Colisiones con rocas en el cinturón: barrido para evitar atravesarlas a velocidad alta.
     const radius=Math.hypot(this.ship.group.position.x,this.ship.group.position.z);
     if(radius>17700&&radius<29300&&!this.dockedAt&&this.flight.clock-this.lastAsteroidHit>2){
@@ -1320,7 +1501,7 @@ class ExpansionSystems{
       }
     }
     // Evento cíclico: tormenta solar, con alerta propia y protección parcial por escudos.
-    if(this.flight.clock>=this.nextStorm){this.stormEnd=this.flight.clock+17;this.nextStorm=this.flight.clock+160;this.notice('ALERTA: TORMENTA SOLAR DETECTADA');}
+    if(this.flight.clock>=this.nextStorm){this.stormEnd=this.flight.clock+17;this.nextStorm=this.flight.clock+160;this.notice('ALERTA: TORMENTA SOLAR DETECTADA');window.SQAudio?.alert();}
     const storm=this.flight.clock<this.stormEnd&&!this.dockedAt&&!landed;
     document.getElementById('stormOverlay').classList.toggle('active',storm);
     if(storm){this.takeDamage(dt*.75,'radiación');if(this.flight.hazard.level<2)this.flight.hazard={level:2,label:'TORMENTA SOLAR',source:'Espacio',description:'RADIACIÓN IONIZANTE · REFORZAR ESCUDOS'};}
@@ -1440,7 +1621,7 @@ class SpaceCombat {
       const tube=new THREE.Mesh(new THREE.CylinderGeometry(.43,.5,4.8,10),barrel);
       tube.rotation.x=Math.PI/2;tube.position.set(side*4,.1,-6.55);model.add(tube);
       const nozzle=new THREE.Mesh(new THREE.CylinderGeometry(.6,.6,.36,12),ring);
-      nozzle.rotation.x=Math.PI/2;nozzle.position.set(side*4,.1,-9);model.add(nozzle);
+      nozzle.rotation.x=Math.PI/2;tube.position.set(side*4,.1,-9);model.add(nozzle);
     }
   }
   bindControls(){
@@ -1480,7 +1661,7 @@ class SpaceCombat {
   startWave(){
     if(!this.active)return;
     if(this.enemies.filter(e=>e.active).length>11){this.waveCountdown=9;return;}
-    this.wave++;
+    this.wave++;window.SQAudio?.alert();
     this.waveSpawnQueue=5+(this.wave%2); // oleadas alternas de cinco y seis
     this.waveSpawnTimer=0;this.waveCountdown=32;
     this.game.toast(`⚠ OLEADA ${this.wave} · ${this.waveSpawnQueue} OVNIS HOSTILES ENTRANTES`);
@@ -1551,8 +1732,8 @@ class SpaceCombat {
     this.fireCooldown=.12;
     const ship=this.game.ship;
     const side=(this.muzzleIndex++%2===0)?-1:1;
-    // Los cañones están en el grupo modelado a escala 0.12.
-    const local=new THREE.Vector3(side*4*.12,.1*.12,-9.35*.12);
+    // Los cañones están montados en las alas a escala 0.12.
+    const local=new THREE.Vector3(side*4.85*.12,-0.35*.12,-5.5*.12);
     const origin=local.applyQuaternion(ship.group.quaternion).add(ship.group.position);
     const aim=this.aimPoint(origin);
     const dir=aim.sub(origin).normalize();
@@ -1563,6 +1744,7 @@ class SpaceCombat {
     mesh.name='LÁSER DEL CAÑÓN';this.scene.add(mesh);
     this.shots.push({mesh,velocity:dir.multiplyScalar(this.bulletSpeed),ttl:2.0});
     // Sin fogonazo sobre el fuselaje: el láser ya sale del cañón visible.
+    window.SQAudio?.shot();
     return true;
   }
 
@@ -1572,6 +1754,7 @@ class SpaceCombat {
     this.bursts.push({parts:[{mesh,velocity:new THREE.Vector3()}],age:0,life:.13});
   }
   explode(position,kind='ufo',size=12){
+    window.SQAudio?.explosion(kind==='rock',position);
     const parts=[];const orange=kind==='rock';
     for(let i=0;i<19;i++){
       const mesh=new THREE.Mesh(this.fragmentGeo,this.explosionColors[(i+(orange?1:0))%this.explosionColors.length]);
@@ -1602,7 +1785,7 @@ class SpaceCombat {
   detach(mesh){const parent=mesh.parent;if(parent){const i=parent.children.indexOf(mesh);if(i>=0)parent.children.splice(i,1);mesh.parent=null;}}
   hitShip(amount,description){
     if(this.elapsed-this.lastPlayerHit<.45)return;
-    this.lastPlayerHit=this.elapsed;this.game.expansion.takeDamage(amount,description);
+    this.lastPlayerHit=this.elapsed;window.SQAudio?.impact(this.game.ship.group.position);this.game.expansion.takeDamage(amount,description);
     this.game.toast('⚠ IMPACTO · '+description.toUpperCase()+' · ESCUDOS Y CASCO EN PELIGRO');
   }
   update(dt){
@@ -1696,7 +1879,7 @@ class SpaceCombat {
     const mesh=new THREE.Mesh(this.bulletGeo,new THREE.MeshBasicMaterial({color:0xff558d}));
     mesh.scale.set(.9,.9,3.4);mesh.position.copy(origin);
     this.scene.add(mesh);this.shots.push({mesh,velocity:dir.multiplyScalar(205),ttl:4.0,enemyShot:true});
-    this.muzzleFlash(origin,0xff448b,2.2);
+    this.muzzleFlash(origin,0xff448b,2.2);window.SQAudio?.enemyShot(origin);
   }
 }
 
@@ -1738,7 +1921,7 @@ class GameManager{
   }
   beginExpedition(){
     if(this.started)return;
-    this.started=true;this.flight.enabled=true;
+    window.SQAudio?.wake();this.started=true;this.flight.enabled=true;
     this.dom.welcome.classList.add('hidden');
     for(const id of ['topbar','left','right','footer','center'])this.dom[id].classList.remove('hidden');
     document.getElementById('survivalHud').classList.remove('hidden');
@@ -1750,6 +1933,7 @@ class GameManager{
     const el=this.dom.toast;el.textContent=message;el.classList.remove('hidden');
     if(this.toastTimeout)clearTimeout(this.toastTimeout);
     this.toastTimeout=setTimeout(()=>el.classList.add('hidden'),3200);
+    window.SQAudio?.toastNotice(message);
   }
   bindUI(){
     document.getElementById('mapButton').addEventListener('click',()=>this.map.toggle());
@@ -1786,6 +1970,7 @@ class GameManager{
     });
   }
   setMode(index){
+    window.SQAudio?.ui();
     this.flight.setDrive(index);
     document.querySelectorAll('#flightModeButtons button').forEach(b=>b.classList.toggle('active',Number(b.dataset.mode)===this.flight.driveIndex));
     this.toast('PROPULSIÓN: '+FLIGHT_MODES[this.flight.driveIndex].label);
@@ -1875,6 +2060,8 @@ class GameManager{
   }
   update(rawDt){
     const dt=Math.min(rawDt,.055);
+    this.ship.position=this.ship.group.position;
+    this.ship.position=this.ship.group.position;
     if(this.started&&!this.isPaused&&!window.SolarQuestCinema?.isPlaying()){
       this.system.update(dt);
       this.expansion.beforeFlight(dt);
@@ -1923,7 +2110,7 @@ function loop(){
   if(crashed)return;
   requestAnimationFrame(loop);
   const dt=clock.getDelta();
-  try {game.update(dt);scene.render();}
+  try {game.update(dt);window.SQAudio?.update(game,dt);scene.render();}
   catch(error){crashed=true;console.error('Error durante SolarQuest',error);game.flight.enabled=false;document.getElementById('fatalError').classList.remove('hidden');document.getElementById('errorMessage').textContent=error.message;}
 }
 loop();

@@ -1,9 +1,38 @@
-SOLARQUEST 9.1 – AUDIO REPARADO
+SOLARQUEST ODYSSEY 9.1 — EDICIÓN REFACTORIZADA
 
-1. Extrae todo el ZIP.
-2. Haz doble clic en index.html.
-3. Pulsa el botón SONIDO (arriba a la derecha) y después PROBAR SONIDO.
-4. Deben sonar tres notas. Al iniciar la expedición se oirán motores, disparos, explosiones, alarmas y música.
-5. Si las notas no se oyen, revisa volumen de Windows/Chrome. En SONIDO aparece el estado del motor de audio.
+INICIO
+1. Extrae todo el contenido del ZIP manteniendo las carpetas.
+2. Abre index.html con Chrome, Edge o Firefox actualizado.
+3. Pulsa SONIDO y después PROBAR SONIDO para habilitar y comprobar el audio.
+4. Pulsa INICIAR EXPEDICIÓN.
 
-La versión funciona sin servidor, sin conexión y conserva los sistemas originales.
+ESTRUCTURA
+- index.html: estructura de pantallas y carga de recursos.
+- styles.css: estilos de la interfaz.
+- assets/textures.js: texturas originales incrustadas para compatibilidad con file://.
+- engine/solar3d.js: motor gráfico WebGL local.
+- cinematica.js: escenas de introducción y transiciones.
+- audio.js: audio procedural mediante Web Audio.
+- juego.js: simulación, entidades, controles, misiones, mapa y bucle principal.
+- assets/models/ y assets/textures/: recursos 3D e imágenes originales.
+- codigo_fuente_original/: módulos fuente originales conservados como referencia.
+
+CAMBIOS DE ESTA REFACTORIZACIÓN
+- Se retiró del HTML el bloque de más de 5 MB de texturas incrustadas y se trasladó a assets/textures.js.
+- Se trasladaron los estilos del HTML a styles.css para separar presentación y estructura.
+- Se separaron el motor gráfico, la cinemática, el audio y la lógica del juego en archivos locales.
+- Se eliminó la copia duplicada del arranque del juego que había quedado incrustada en index.html.
+- Se eliminó la dependencia de scripts CDN de Three.js que no correspondía al motor Solar3D local.
+- Se retiró un cargador GLTF sin uso en el código activo; los modelos originales siguen incluidos.
+- Se conservaron los identificadores de interfaz y los recursos del proyecto.
+
+COMPATIBILIDAD
+Los scripts activos son locales y clásicos para permitir abrir index.html directamente sin servidor.
+La aceleración WebGL del navegador sigue siendo necesaria. El audio requiere una interacción del usuario
+por las políticas de reproducción automática de los navegadores.
+
+VERIFICACIÓN REALIZADA
+- Comprobación sintáctica de todos los JavaScript activos con Node.js: correcta.
+- Parseo estructural de index.html: correcto.
+- No se detectaron identificadores HTML duplicados.
+- No se ejecutó una prueba visual interactiva en navegador en este entorno.
